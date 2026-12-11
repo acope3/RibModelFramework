@@ -116,7 +116,9 @@ double MCMCAlgorithm::acceptRejectSynthesisRateLevelForAllGenes(Genome& genome, 
 	std::vector<unsigned> categoryOfGene_vec(numGenes,0);
 	unsigned numSynthesisRateCategories = model.getNumSynthesisRateCategories();
 	unsigned numMixtures = model.getNumMixtureElements();
-	std::vector <double> dirichletParameters(numMixtures, 0);
+	// One pseudo-count per mixture, i.e. a uniform prior on the mixture probabilities.
+	// Without it, a mixture that loses all of its genes can never gain one again.
+	std::vector <double> dirichletParameters(numMixtures, 1.0);
 	Gene *gene;
 
 	// Mixtures that use each synthesis rate category, i.e. that share a phi value.

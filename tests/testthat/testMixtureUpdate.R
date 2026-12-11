@@ -144,3 +144,11 @@ test_that("log likelihood trace is that of the current mixture assignments", {
   expect_equal(tail(run$logLik, 1), tail(fixed$logLik, 1), tolerance = 1e-5)
   expect_true(all(is.finite(run$logPost)))
 })
+
+test_that("a mixture without genes can gain genes again", {
+  run <- runMixtures(makeGenome(rep(completeGene, 10)), list(flatMutation, flatMutation),
+                     samples = 5000)
+  inTwo <- rowMeans(run$mix == 2)
+  expect_true(any(inTwo == 0))
+  expect_equal(mean(inTwo), 0.5, tolerance = 0.15)
+})
