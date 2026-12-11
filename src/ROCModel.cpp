@@ -109,8 +109,8 @@ void ROCModel::calculateLogLikelihoodRatioPerGene(Gene& gene, unsigned geneIndex
 	unsigned selectionCategory = parameter->getSelectionCategory(k);
 	unsigned expressionCategory = parameter->getSynthesisRateCategory(k);
 
-	double phiValue = parameter->getSynthesisRate(geneIndex, expressionCategory, false);
-	double phiValue_proposed = parameter->getSynthesisRate(geneIndex, expressionCategory, true);
+	double phiValue = parameter->getSynthesisRate(geneIndex, k, false);
+	double phiValue_proposed = parameter->getSynthesisRate(geneIndex, k, true);
 
 	double mutation[5];
 	double selection[5];
@@ -133,9 +133,7 @@ void ROCModel::calculateLogLikelihoodRatioPerGene(Gene& gene, unsigned geneIndex
 		logLikelihood += calculateLogLikelihoodPerAAPerGene(numCodons, codonCount, mutation, selection, phiValue);
 		logLikelihood_proposed += calculateLogLikelihoodPerAAPerGene(numCodons, codonCount, mutation, selection, phiValue_proposed);
 	}
-	//unsigned mixture = getMixtureAssignment(geneIndex);
-	unsigned mixture = getSynthesisRateCategory(expressionCategory);
-	double stdDevSynthesisRate = parameter->getStdDevSynthesisRate(mixture, false);
+	double stdDevSynthesisRate = parameter->getStdDevSynthesisRate(expressionCategory, false);
 	double mPhi = (-(stdDevSynthesisRate * stdDevSynthesisRate) * 0.5); // X * 0.5 = X / 2
 	double logPhiProbability = Parameter::densityLogNorm(phiValue, mPhi, stdDevSynthesisRate, true);
 	double logPhiProbability_proposed = Parameter::densityLogNorm(phiValue_proposed, mPhi, stdDevSynthesisRate, true);
@@ -201,7 +199,7 @@ void ROCModel::calculateLogLikelihoodRatioPerGroupingPerCategory(std::string gro
 		unsigned selectionCategory = parameter->getSelectionCategory(mixtureElement);
 		unsigned expressionCategory = parameter->getSynthesisRateCategory(mixtureElement);
 		// get phi value, calculate likelihood conditional on phi
-		double phiValue = parameter->getSynthesisRate(i, expressionCategory, false);
+		double phiValue = parameter->getSynthesisRate(i, mixtureElement, false);
 
 		// get current mutation and selection parameter
 		parameter->getParameterForCategory(mutationCategory, ROCParameter::dM, grouping, false, mutation);
@@ -268,7 +266,7 @@ void ROCModel::calculateLogLikelihoodRatioForHyperParameters(Genome &genome, uns
 	{
 		unsigned mixture = getMixtureAssignment(i);
 		mixture = getSynthesisRateCategory(mixture);
-		double phi = getSynthesisRate(i, mixture, false);
+		double phi = getSynthesisRate(i, getMixtureAssignment(i), false);
 		if (!std::isfinite(phi))
 			my_printError("Error: Phi value for gene % is not finite (%)!", i, phi);
 
@@ -294,7 +292,6 @@ void ROCModel::calculateLogLikelihoodRatioForHyperParameters(Genome &genome, uns
 			for (unsigned j = 0u; j < genome.getGenomeSize(); j++)
 			{
 				unsigned mixtureAssignment = getMixtureAssignment(j);
-				mixtureAssignment = getSynthesisRateCategory(mixtureAssignment);
 				double logPhi = std::log(getSynthesisRate(j, mixtureAssignment, false));
 				double obsPhi = genome.getGene(j).getObservedSynthesisRate(i);
 				if (obsPhi > 0)
@@ -733,7 +730,7 @@ void ROCModel::simulateGenome(Genome &genome)
 		unsigned mutationCategory = getMutationCategory(mixtureElement);
 		unsigned selectionCategory = getSelectionCategory(mixtureElement);
 		unsigned synthesisRateCategory = getSynthesisRateCategory(mixtureElement);
-		double phi = getSynthesisRate(geneIndex, synthesisRateCategory, false);
+		double phi = getSynthesisRate(geneIndex, mixtureElement, false);
 
 		std::string geneSeq = gene.getSequence();
 		for (unsigned position = 1; position < (geneSeq.size() / 3); position++)

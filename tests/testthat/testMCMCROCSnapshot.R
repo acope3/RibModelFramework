@@ -40,5 +40,8 @@ runMCMC(mcmc, genome, model, 1, divergence.iteration)
 sink()
 
 test_that("ROC MCMC logLikelihood trace final value (all estimation, seed 446141)", {
-  expect_snapshot(mcmc$getLogLikelihoodTrace()[samples])
+  # Not exactly reproducible: the order of codon specific updates is shuffled by a
+  # generator seeded from the clock. Same tolerance as in testMCMCROC.R.
+  expect_snapshot_value(mcmc$getLogLikelihoodTrace()[samples], style = "json2",
+                        tolerance = 0.01)
 })

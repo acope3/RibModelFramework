@@ -59,7 +59,11 @@ divergence.iteration <- 0
 # Updated 2026-12-10: no gene in this genome contains W, so Ser2 (Z) used to be
 # left out of every gene's phi likelihood. Including it lowers the log posterior
 # (by about 24,000 once the chain has converged).
-knownLogPosteriorValues <- c(with.phi = -980000, without.phi = -978500)
+# The with.phi value was updated again when each synthesis rate category got its
+# own acceptance threshold, which changes the random numbers used. Iteration 100 is
+# before convergence, where values differ by about 15,000 between seeds; by
+# iteration 1000 the log posterior is the same as before that change.
+knownLogPosteriorValues <- c(with.phi = -961500, without.phi = -978500)
 seedValue <- 446141
 
 ## Note that length of sample object will be samples + 1

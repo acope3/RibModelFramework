@@ -99,8 +99,8 @@ void FONSEModel::calculateLogLikelihoodRatioPerGene(Gene& gene, unsigned geneInd
 	unsigned selectionCategory = parameter->getSelectionCategory(k);
 	unsigned expressionCategory = parameter->getSynthesisRateCategory(k);
 
-	double phiValue = parameter->getSynthesisRate(geneIndex, expressionCategory, false);
-	double phiValue_proposed = parameter->getSynthesisRate(geneIndex, expressionCategory, true);
+	double phiValue = parameter->getSynthesisRate(geneIndex, k, false);
+	double phiValue_proposed = parameter->getSynthesisRate(geneIndex, k, true);
 	double a1_value = getInitiationCost(false);
 
 	SequenceSummary *sequenceSummary = gene.getSequenceSummary();
@@ -119,11 +119,8 @@ void FONSEModel::calculateLogLikelihoodRatioPerGene(Gene& gene, unsigned geneInd
 		likelihood_proposed += calculateLogLikelihoodRatioPerAA(gene, curAA, mutation, selection, phiValue_proposed, a1_value);
 	}
 
-	unsigned mixture = getMixtureAssignment(geneIndex);
-	mixture = getSynthesisRateCategory(mixture);
-	double stdDevSynthesisRate = parameter->getStdDevSynthesisRate(mixture, false);
+	double stdDevSynthesisRate = parameter->getStdDevSynthesisRate(expressionCategory, false);
 	double mPhi = (-(stdDevSynthesisRate * stdDevSynthesisRate) * 0.5); // X * 0.5 = X / 2
-	//double stdDevSynthesisRate = parameter->getStdDevSynthesisRate(selectionCategory, false);
 	double logPhiProbability = Parameter::densityLogNorm(phiValue, mPhi, stdDevSynthesisRate, true);
 	double logPhiProbability_proposed = Parameter::densityLogNorm(phiValue_proposed, mPhi, stdDevSynthesisRate, true);
 	if (withPhi)
@@ -187,7 +184,7 @@ void FONSEModel::calculateLogLikelihoodRatioPerGroupingPerCategory(std::string g
 		unsigned selectionCategory = parameter->getSelectionCategory(mixtureElement);
 		unsigned expressionCategory = parameter->getSynthesisRateCategory(mixtureElement);
 		// get phi value, calculate likelihood conditional on phi
-		double phiValue = parameter->getSynthesisRate(i, expressionCategory, false);
+		double phiValue = parameter->getSynthesisRate(i, mixtureElement, false);
 
 		// get current mutation and selection parameter
 		parameter->getParameterForCategory(mutationCategory, FONSEParameter::dM, grouping, false, mutation);
@@ -260,7 +257,7 @@ void FONSEModel::calculateLogLikelihoodRatioForHyperParameters(Genome &genome, u
 		gene = &genome.getGene(i);
 		unsigned mixtureElement = getMixtureAssignment(i);
 		unsigned expressionCategory = getSynthesisRateCategory(mixtureElement);
-		double phi = getSynthesisRate(i, expressionCategory, false);
+		double phi = getSynthesisRate(i, mixtureElement, false);
 		lpr_sphi += Parameter::densityLogNorm(phi, proposedMphi[expressionCategory], proposedStdDevSynthesisRate[expressionCategory], true)
 			   - Parameter::densityLogNorm(phi, currentMphi[expressionCategory], currentStdDevSynthesisRate[expressionCategory], true);
 
@@ -296,7 +293,6 @@ void FONSEModel::calculateLogLikelihoodRatioForHyperParameters(Genome &genome, u
 			for (unsigned j = 0u; j < genome.getGenomeSize(); j++)
 			{
 				unsigned mixtureAssignment = getMixtureAssignment(j);
-				mixtureAssignment = getSynthesisRateCategory(mixtureAssignment);
 				double logPhi = std::log(getSynthesisRate(j, mixtureAssignment, false));
 				double obsPhi = genome.getGene(j).getObservedSynthesisRate(i);
 				if (obsPhi > -1.0)
@@ -810,7 +806,7 @@ void FONSEModel::simulateGenome(Genome & genome)
 		unsigned mutationCategory = getMutationCategory(mixtureElement);
 		unsigned selectionCategory = getSelectionCategory(mixtureElement);
 		unsigned synthesisRateCategory = getSynthesisRateCategory(mixtureElement);
-		double phi = getSynthesisRate(geneIndex, synthesisRateCategory, false);
+		double phi = getSynthesisRate(geneIndex, mixtureElement, false);
 		double a1_value = getInitiationCost(false);
 		std::string geneSeq = gene.getSequence();
 		for (unsigned position = 1; position < (geneSeq.size() / 3); position++)

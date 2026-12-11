@@ -201,8 +201,8 @@ void PANSEModel::calculateLogLikelihoodRatioPerGene(Gene& gene, unsigned geneInd
     double U = getPartitionFunction(k, false)/Y;
     
 
-    double phiValue = parameter->getSynthesisRate(geneIndex, synthesisRateCategory, false);
-    double phiValue_proposed = parameter->getSynthesisRate(geneIndex, synthesisRateCategory, true);
+    double phiValue = parameter->getSynthesisRate(geneIndex, k, false);
+    double phiValue_proposed = parameter->getSynthesisRate(geneIndex, k, true);
     
 
     double logPhi = std::log(phiValue); 
@@ -344,7 +344,7 @@ void PANSEModel::calculateLogLikelihoodRatioPerGroupingPerCategory(std::string g
         // how is the mixture element defined. Which categories make it up
         unsigned synthesisRateCategory = parameter->getSynthesisRateCategory(mixtureElement);
 
-        double phiValue = parameter->getSynthesisRate(i, synthesisRateCategory, false);
+        double phiValue = parameter->getSynthesisRate(i, mixtureElement, false);
 
         double logPhi = std::log(phiValue); 
         
@@ -565,7 +565,7 @@ void PANSEModel::calculateLogLikelihoodRatioForHyperParameters(Genome &genome, u
     {
         unsigned mixture = getMixtureAssignment(i);
         mixture = getSynthesisRateCategory(mixture);
-        double phi = getSynthesisRate(i, mixture, false);
+        double phi = getSynthesisRate(i, getMixtureAssignment(i), false);
         lpr += Parameter::densityLogNorm(phi, proposedMphi[mixture], proposedStdDevSynthesisRate[mixture], true) -
             Parameter::densityLogNorm(phi, currentMphi[mixture], currentStdDevSynthesisRate[mixture], true);
     }
@@ -609,7 +609,7 @@ void PANSEModel::calculateLogLikelihoodRatioForHyperParameters(Genome &genome, u
 
         unsigned synthesisRateCategory = parameter->getSynthesisRateCategory(mixtureElement);
         // get non codon specific values, calculate likelihood conditional on these
-        double phiValue = parameter->getSynthesisRate(i, synthesisRateCategory, false);
+        double phiValue = parameter->getSynthesisRate(i, mixtureElement, false);
 
         std::vector <unsigned> positions = gene->geneData.getPositionCodonID();
         std::vector <unsigned long> rfpCounts = gene->geneData.getRFPCount(0);
@@ -698,7 +698,6 @@ void PANSEModel::calculateLogLikelihoodRatioForHyperParameters(Genome &genome, u
             for (unsigned j = 0u; j < genome.getGenomeSize(); j++)
             {
                 unsigned mixtureAssignment = getMixtureAssignment(j);
-                mixtureAssignment = getSynthesisRateCategory(mixtureAssignment);
                 double logPhi = std::log(getSynthesisRate(j, mixtureAssignment, false));
                 double obsPhi = genome.getGene(j).getObservedSynthesisRate(i);
                 if (obsPhi > -1.0)

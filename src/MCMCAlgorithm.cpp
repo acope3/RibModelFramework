@@ -1,4 +1,6 @@
 #include "include/MCMCAlgorithm.h"
+#include <algorithm>
+#include <cmath>
 #include <vector>
 #include <random>
 
@@ -88,6 +90,18 @@ MCMCAlgorithm::~MCMCAlgorithm()
 //---------- Acceptance Rejection Functions ----------//
 //----------------------------------------------------//
 
+// log(sum(exp(x))) without underflow. Log likelihoods of a gene can be below -1000.
+static double logSumExp(const std::vector <double> &x)
+{
+	double maxValue = *std::max_element(x.begin(), x.end());
+	if (!std::isfinite(maxValue)) return maxValue;
+	double sum = 0.0;
+	for (unsigned i = 0u; i < x.size(); i++)
+		sum += std::exp(x[i] - maxValue);
+	return maxValue + std::log(sum);
+}
+
+
 /* acceptRejectSynthesisRateLevelForAllGenes (NOT EXPOSED)
 * Arguments: reference to a genome and a model. which iteration (step) is currently being estimated
 * Based on the loglikelihood probabilities proposed for a gene (with and without reverse jump), it is decided
@@ -96,23 +110,29 @@ MCMCAlgorithm::~MCMCAlgorithm()
 */
 double MCMCAlgorithm::acceptRejectSynthesisRateLevelForAllGenes(Genome& genome, Model& model, int iteration)
 {
-  	double loglikelihood = 0.0;
+	double loglikelihood = 0.0;
 	double logPosterior = 0.0;
 	int numGenes = genome.getGenomeSize();
 	std::vector<unsigned> categoryOfGene_vec(numGenes,0);
 	unsigned numSynthesisRateCategories = model.getNumSynthesisRateCategories();
 	unsigned numMixtures = model.getNumMixtureElements();
-	//std::vector<std::vector<unsigned>> updatePhi(numGenes,std::vector<unsigned>(numSynthesisRateCategories,0));
 	std::vector <double> dirichletParameters(numMixtures, 0);
 	Gene *gene;
 
+	// Mixtures that use each synthesis rate category, i.e. that share a phi value.
+	std::vector<std::vector<unsigned>> mixturesOfCategory(numSynthesisRateCategories);
+	for (unsigned m = 0u; m < numMixtures; m++)
+		mixturesOfCategory[model.getSynthesisRateCategory(m)].push_back(m);
+
 	// Draw before the parallel loop: R's RNG is not thread-safe, and this keeps the
 	// draws reproducible with set.seed() for any number of threads.
-	std::vector <double> acceptanceThreshold(numGenes);
+	// Each phi value of a gene (one per category) needs its own threshold.
+	std::vector <double> acceptanceThreshold(numGenes * numSynthesisRateCategories);
 	std::vector <double> mixtureDraw(numGenes);
 	for (int i = 0; i < numGenes; i++)
 	{
-		acceptanceThreshold[i] = -Parameter::randExp(1);
+		for (unsigned k = 0u; k < numSynthesisRateCategories; k++)
+			acceptanceThreshold[i * numSynthesisRateCategories + k] = -Parameter::randExp(1);
 		mixtureDraw[i] = Parameter::randUnif(0, 1);
 	}
 #ifdef _OPENMP
@@ -123,243 +143,96 @@ double MCMCAlgorithm::acceptRejectSynthesisRateLevelForAllGenes(Genome& genome, 
 	{
 		gene = &genome.getGene(i);
 
-		/*
-			 Since some values returned by calculatelogPosteriorRatioPerGene are very small (~ -1100),
-			 exponentiation leads to 0.
-			 To solve this problem, we adjust the value by a constant c.
-			 I choose to use the average value across all mixtures.
-			 We justify this by
-			 P = Sum(p_i*f(...))
-			 => f' = c*f
-			 => ln(f') = ln(c) + ln(f)
-			 => ln(P) = ln( Sum(p_i*f'(...)) )
-			 => ln(P) = ln(P') - ln(c)
-			 Note that we use the inverse sign because our values of ln(f) and ln(f') are negative.
-		*/
-
-		double maxValue = -1.0e+20;
-		double maxValue2 = -1.0e+20;
-		double maxValue3 = -1.0e+20;
-		double maxValue4 = -1.0e+20;
-		unsigned mixtureIndex = 0u;
-
-		std::vector <double> unscaledLogProb_curr(numSynthesisRateCategories, 0.0);
-		std::vector <double> unscaledLogProb_prop(numSynthesisRateCategories, 0.0);
-
-		//Added by Alex
-		std::vector <double> unscaledLogLike_curr(numSynthesisRateCategories, 0.0);
-		std::vector <double> unscaledLogLike_prop(numSynthesisRateCategories, 0.0);
-
-		std::vector <double> unscaledLogPost_curr(numSynthesisRateCategories, 0.0);
-		std::vector <double> unscaledLogPost_prop(numSynthesisRateCategories, 0.0);
-
-		std::vector <double> unscaledLogLike_curr_singleMixture(numMixtures, 0.0);
-		std::vector <double> unscaledLogLike_prop_singleMixture(numMixtures, 0.0);
-		std::vector <double> unscaledLogProb_curr_singleMixture(numMixtures, 0.0);
-		std::vector <double> unscaledLogProb_prop_singleMixture(numMixtures, 0.0);
-		std::vector <double> unscaledLogProbRev_curr_singleMixture(numMixtures, 0.0);
-		std::vector <double> unscaledLogProbRev_prop_singleMixture(numMixtures, 0.0);
-		std::vector <double> probabilities(numMixtures, 0.0);
-
-		double currGeneLogPost = 0.0;
-		double currGeneLogLike = 0.0;
-		double alpha = acceptanceThreshold[i];
 		if (estimateMixtureAssignment)
 		{
+			// log posterior and log likelihood of the gene under each mixture, given the
+			// phi value that the gene has after the accept/reject step below
+			std::vector <double> logPost(numMixtures, 0.0);
+			std::vector <double> logLike(numMixtures, 0.0);
+
 			for (unsigned k = 0u; k < numSynthesisRateCategories; k++)
 			{
-				std::vector<unsigned> mixtureElements = model.getMixtureElementsOfSelectionCategory(k);
-				for (unsigned n = 0u; n < mixtureElements.size(); n++)
+				const std::vector<unsigned> &mixtures = mixturesOfCategory[k];
+				if (mixtures.empty()) continue;
+
+				// Mixtures sharing this phi value are summed over, weighted by their probability:
+				// the gene belongs to one of them, so their likelihoods must not be multiplied.
+				std::vector <double> logPost_prop(mixtures.size()), logLike_prop(mixtures.size());
+				std::vector <double> weighted_curr(mixtures.size()), weighted_prop(mixtures.size());
+				for (unsigned n = 0u; n < mixtures.size(); n++)
 				{
-					unsigned mixtureElement = mixtureElements[n];
+					unsigned m = mixtures[n];
 					double logProbabilityRatio[7];
-					//model.calculateUniversalParameter(genome,i,mixtureElement);
-					model.calculateLogLikelihoodRatioPerGene(*gene, i, mixtureElement, logProbabilityRatio); //has to return likelihood, not just ratio, no priors
+					model.calculateLogLikelihoodRatioPerGene(*gene, i, m, logProbabilityRatio);
 
-					// log posterior with and without rev. jump probability
-					unscaledLogProb_curr[k] += logProbabilityRatio[1]; // with rev. jump prob.
-					unscaledLogProb_prop[k] += logProbabilityRatio[2]; // with rev. jump prob.
-
-					// TODO: unscaledLogPost_curr and unscaledLogPost_prop have been made redundant by modification to code adding unscaledLogProb_curr_singleMixture
-					// unscaledLogProb_prop_singleMixture. Remove.
-					unscaledLogPost_curr[k] += logProbabilityRatio[3]; // without rev. jump prob.
-					unscaledLogPost_prop[k] += logProbabilityRatio[4]; // without rev. jump prob.
-					unscaledLogLike_curr[k] += logProbabilityRatio[5]; //current logLikelihood
-					unscaledLogLike_prop[k] += logProbabilityRatio[6]; //proposed logLikelihood
-
-					unscaledLogProbRev_curr_singleMixture[mixtureIndex] = logProbabilityRatio[1];
-					unscaledLogProbRev_prop_singleMixture[mixtureIndex] = logProbabilityRatio[2];
-					unscaledLogProb_curr_singleMixture[mixtureIndex] = logProbabilityRatio[3];
-					unscaledLogProb_prop_singleMixture[mixtureIndex] = logProbabilityRatio[4];
-					unscaledLogLike_curr_singleMixture[mixtureIndex] = logProbabilityRatio[5];
-					unscaledLogLike_prop_singleMixture[mixtureIndex] = logProbabilityRatio[6];
-
-					maxValue = unscaledLogProb_curr_singleMixture[mixtureIndex] > maxValue ?
-							   unscaledLogProb_curr_singleMixture[mixtureIndex] : maxValue;
-
-					maxValue2 = unscaledLogProb_prop_singleMixture[mixtureIndex] > maxValue2 ?
-								unscaledLogProb_prop_singleMixture[mixtureIndex] : maxValue2;
-
-
-					mixtureIndex++;
+					double logMixtureProbability = std::log(model.getCategoryProbability(m));
+					weighted_curr[n] = logMixtureProbability + logProbabilityRatio[1]; // with rev. jump prob.
+					weighted_prop[n] = logMixtureProbability + logProbabilityRatio[2]; // with rev. jump prob.
+					logPost[m] = logProbabilityRatio[3]; // without rev. jump prob.
+					logPost_prop[n] = logProbabilityRatio[4]; // without rev. jump prob.
+					logLike[m] = logProbabilityRatio[5];
+					logLike_prop[n] = logProbabilityRatio[6];
 				}
-			}
-			maxValue2 = maxValue > maxValue2 ? maxValue : maxValue2;
 
-			double normalizingProbabilityConstant = 0.0;
-
-			for (unsigned k = 0u; k < numMixtures; k++)
-			{
-				unscaledLogProb_curr_singleMixture[k] -= maxValue;
-				probabilities[k] = model.getCategoryProbability(k) * std::exp(unscaledLogProb_curr_singleMixture[k]);
-				normalizingProbabilityConstant += probabilities[k];
-	            if (std::isnan(probabilities[k]))
-	            {
-	                my_print("\n\n\n");
-	                my_print("Gene: %, %\n", i, gene->getId());
-	                my_print("Mixture: %\n", k);
-	                my_print("unscaled Mix. Prop. of gene: %\n", probabilities[k]);
-	                my_print("Mix. cat. prob.: %\n", model.getCategoryProbability(k));
-	                my_print("curr logLik - maxVal: %\n", unscaledLogProb_curr_singleMixture[k]);
-	                my_print("exp(curr logLik - maxVal): %\n", std::exp(unscaledLogProb_curr_singleMixture[k]));
-	                my_print("Max Val. %\n", maxValue);
-	                my_print("\n\n\n");
-					break;
-	            }
-	            unscaledLogProb_curr_singleMixture[k] += maxValue;
-			}
-			//normalize probabilities
-			for (unsigned k = 0u; k < numMixtures; k++)
-			{
-				probabilities[k] = probabilities[k] / normalizingProbabilityConstant;
-			}
-			
-			for (unsigned k = 0u; k < numSynthesisRateCategories; k++)
-			{
-				// We do not need to add std::log(model.getCategoryProbability(k)) since it will cancel in the ratio!
-				double currLogPost = unscaledLogProb_curr[k];
-				double propLogPost = unscaledLogProb_prop[k];
-				std::vector<unsigned> mixtureElements = model.getMixtureElementsOfSelectionCategory(k);
-				
-				//#endif
-
-				if ( (alpha < (propLogPost - currLogPost)) && estimateSynthesisRate )
+				double alpha = acceptanceThreshold[i * numSynthesisRateCategories + k];
+				if ( estimateSynthesisRate && (alpha < logSumExp(weighted_prop) - logSumExp(weighted_curr)) )
 				{
-					model.updateSynthesisRate(i,k);
-					for (unsigned n = 0u; n < mixtureElements.size(); n++)
+					model.updateSynthesisRate(i, mixtures[0]);
+					for (unsigned n = 0u; n < mixtures.size(); n++)
 					{
-						unsigned element = mixtureElements[n];
-						currGeneLogPost += probabilities[element] * std::exp(unscaledLogProb_prop_singleMixture[element] - maxValue2);
-						currGeneLogLike += probabilities[element] * std::exp(unscaledLogLike_prop_singleMixture[element] - maxValue2);
+						logPost[mixtures[n]] = logPost_prop[n];
+						logLike[mixtures[n]] = logLike_prop[n];
 					}
 				}
-				else
-				{
-					for (unsigned n = 0u; n < mixtureElements.size(); n++)
-					{
-						unsigned element = mixtureElements[n];
-						currGeneLogPost += probabilities[element] * std::exp(unscaledLogProb_curr_singleMixture[element] - maxValue2);
-						currGeneLogLike += probabilities[element] * std::exp(unscaledLogLike_curr_singleMixture[element] - maxValue2);
-						
-					}
-					//loglikelihood += unscaledLogLike_curr[k]; //unscaled
-				}
-				if (std::isnan(logPosterior))
-		        {
-		            my_print("\n\n\n");
-		            my_print("logPosterior: %\n", logPosterior);
-		            my_print("currGeneLogPost: %\n", currGeneLogPost);
-		            my_print("Gene: %, %\n", i, gene->getId());
-		            my_print("Mixture: %\n", k);
-		            my_print("Mix. Prop.: %\n", probabilities[k]);
-		            my_print("cur logLik: %\n", unscaledLogPost_curr[k]);
-		            my_print("prop logLik: %\n", unscaledLogPost_prop[k]);
-		            my_print("Accepted?: % < % , %\n", alpha, (propLogPost - currLogPost), alpha < (propLogPost - currLogPost));
-		            my_print("\n\n\n");
-		        }
 			}
-		} 
+
+			// Draw the mixture the gene is placed in.
+			// If we use multiple sequence observation (like different mutants),
+			// this needs a parameter N to place N observations in numMixture buckets
+			std::vector <double> logProbabilities(numMixtures);
+			for (unsigned m = 0u; m < numMixtures; m++)
+				logProbabilities[m] = std::log(model.getCategoryProbability(m)) + logPost[m];
+			double normalizingConstant = logSumExp(logProbabilities);
+
+			if (std::isfinite(normalizingConstant))
+			{
+				double cumulativeSum = 0.0;
+				for (unsigned m = 0u; m < numMixtures; m++)
+				{
+					cumulativeSum += std::exp(logProbabilities[m] - normalizingConstant);
+					if (mixtureDraw[i] <= cumulativeSum)
+					{
+						categoryOfGene_vec[i] = m;
+						break;
+					}
+				}
+			}
+			else
+			{
+				my_print("Mixture probabilities of gene % (%) are not finite, keeping its assignment\n", i, gene->getId());
+				categoryOfGene_vec[i] = model.getMixtureAssignment(i);
+			}
+			model.setMixtureAssignment(i, categoryOfGene_vec[i]);
+
+			logPosterior += logPost[categoryOfGene_vec[i]];
+			loglikelihood += logLike[categoryOfGene_vec[i]];
+		}
 		else
 		{
 			unsigned mixtureElement = model.getMixtureAssignment(i);
 			unsigned k = model.getSynthesisRateCategory(mixtureElement);
 			double logProbabilityRatio[7];
 			model.calculateLogLikelihoodRatioPerGene(*gene, i, mixtureElement, logProbabilityRatio);
-			
 
-			unscaledLogProbRev_curr_singleMixture[mixtureElement] = logProbabilityRatio[1];
-			unscaledLogProbRev_prop_singleMixture[mixtureElement] = logProbabilityRatio[2];
-			unscaledLogProb_curr_singleMixture[mixtureElement] = logProbabilityRatio[3];
-			unscaledLogProb_prop_singleMixture[mixtureElement] = logProbabilityRatio[4];
-			unscaledLogLike_curr_singleMixture[mixtureElement] = logProbabilityRatio[5];
-			unscaledLogLike_prop_singleMixture[mixtureElement] = logProbabilityRatio[6];
-		
-			maxValue = unscaledLogProb_curr_singleMixture[mixtureElement] > maxValue ?
-					   unscaledLogProb_curr_singleMixture[mixtureElement] : maxValue;
-
-			maxValue2 = unscaledLogProb_prop_singleMixture[mixtureElement] > maxValue2 ?
-						unscaledLogProb_prop_singleMixture[mixtureElement] : maxValue2;
-			
-			maxValue3 = unscaledLogLike_curr_singleMixture[mixtureElement] > maxValue3 ?
-						unscaledLogLike_curr_singleMixture[mixtureElement] : maxValue3;
-
-			maxValue4 = unscaledLogLike_prop_singleMixture[mixtureElement] > maxValue4 ?
-						unscaledLogLike_prop_singleMixture[mixtureElement] : maxValue4;
-
-			maxValue2 = maxValue > maxValue2 ? maxValue : maxValue2;
-			maxValue4 = maxValue3 > maxValue4 ? maxValue3 : maxValue4;
-		// adjust the the unscaled probabilities by the constant c
-		// ln(f') = ln(c) + ln(f)
-		// calculate ln(P) = ln( Sum(p_i*f'(...)) ) and obtain normalizing constant for new p_i
-		
-			//unsigned expressionCategory = model.getSynthesisRateCategory(mixtureElement);
-			double currLogPost = unscaledLogProbRev_curr_singleMixture[mixtureElement];
-			double propLogPost = unscaledLogProbRev_prop_singleMixture[mixtureElement];
-			if ( (alpha < (propLogPost - currLogPost)) && estimateSynthesisRate )
-			{
-				model.updateSynthesisRate(i,k);		
-				currGeneLogPost += std::exp(unscaledLogProb_prop_singleMixture[mixtureElement] - maxValue2);
-				currGeneLogLike += std::exp(unscaledLogLike_prop_singleMixture[mixtureElement] - maxValue4);	
-			}
-			else
-			{
-				currGeneLogPost += std::exp(unscaledLogProb_curr_singleMixture[mixtureElement] - maxValue2);
-				currGeneLogLike += std::exp(unscaledLogLike_curr_singleMixture[mixtureElement] - maxValue4);	
-			}
+			double alpha = acceptanceThreshold[i * numSynthesisRateCategories + k];
+			bool accept = estimateSynthesisRate && (alpha < logProbabilityRatio[2] - logProbabilityRatio[1]);
+			if (accept)
+				model.updateSynthesisRate(i, mixtureElement);
+			logPosterior += accept ? logProbabilityRatio[4] : logProbabilityRatio[3];
+			loglikelihood += accept ? logProbabilityRatio[6] : logProbabilityRatio[5];
+			categoryOfGene_vec[i] = mixtureElement;
 		}
-		loglikelihood += std::log(currGeneLogLike) + maxValue4;
-		logPosterior += std::log(currGeneLogPost) + maxValue2;
 
-		//Get category in which the gene is placed in.
-		//If we use multiple sequence observation (like different mutants),
-		// randMultinom needs a parameter N to place N observations in numMixture buckets
-		
-		
-			//unsigned categoryOfGene = Parameter::randMultinom(probabilities, numMixtures);
-		std::vector<double> cumulativeSum(numMixtures);
-		cumulativeSum[0] = probabilities[0];
-
-		for (unsigned j = 1u; j < numMixtures; j++)
-		{
-			cumulativeSum[j] = cumulativeSum[j-1u] + probabilities[j];
-		}
-		// draw random number from U(0,1)
-		double referenceValue = mixtureDraw[i];
-		// check in which category the element falls
-		for (unsigned j = 0u; j < numMixtures; j++)
-		{
-			if (referenceValue <= cumulativeSum[j])
-			{
-				categoryOfGene_vec[i] = j;
-				break;
-			}
-		}
-		if (estimateMixtureAssignment)
-		{
-			model.setMixtureAssignment(i, categoryOfGene_vec[i]);
-		}
-		// //dirichlet parameters needs to be the same across all threads, prevent possible race condition 
-		//dirichletParameters[categoryOfGene_vec[i]] += 1;
 		if ((iteration % thinning) == 0)
 		{
 			model.updateSynthesisRateTrace(iteration/thinning, i);
@@ -797,21 +670,22 @@ void MCMCAlgorithm::varyInitialConditions(Genome& genome, Model& model, unsigned
 			{
 				for (unsigned k = 0u; k < numSynthesisRateCategories; k++)
 				{
-					// map from mixture to category and obtain corresponding phi value
-					unsigned expressionCategory = model.getSynthesisRateCategory(k);
-					double phiValue = model.getSynthesisRate(i, expressionCategory, false);
-					double phiValue_proposed = model.getSynthesisRate(i, expressionCategory, true);
+					// phi values are looked up by mixture: use the first one with this category
+					unsigned mixture = 0u;
+					while (mixture < model.getNumMixtureElements() && model.getSynthesisRateCategory(mixture) != k)
+						mixture++;
+					if (mixture == model.getNumMixtureElements()) continue;
+					double phiValue = model.getSynthesisRate(i, mixture, false);
+					double phiValue_proposed = model.getSynthesisRate(i, mixture, true);
 
-					unsigned mixture = model.getMixtureAssignment(k);
-					mixture = model.getSynthesisRateCategory(mixture);
-					double stdDevSynthesisRate = model.getStdDevSynthesisRate(mixture, false);
+					double stdDevSynthesisRate = model.getStdDevSynthesisRate(k, false);
 					double mPhi = (-(stdDevSynthesisRate * stdDevSynthesisRate) / 2);
 
 					// accept/ reject based on prior ratio
 					double logPhiProbability = Parameter::densityLogNorm(phiValue, mPhi, stdDevSynthesisRate, true);
 					double logPhiProbability_proposed = Parameter::densityLogNorm(phiValue_proposed, mPhi, stdDevSynthesisRate, true);
 					if ( -Parameter::randExp(1) < (logPhiProbability_proposed - logPhiProbability) )
-						model.updateSynthesisRate(i, k);
+						model.updateSynthesisRate(i, mixture);
 				}
 			}
 		}

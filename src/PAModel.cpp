@@ -119,8 +119,8 @@ void PAModel::calculateLogLikelihoodRatioPerGene(Gene& gene, unsigned geneIndex,
 	unsigned lambdaPrimeCategory = parameter->getSelectionCategory(k);
 	unsigned synthesisRateCategory = parameter->getSynthesisRateCategory(k);
 
-	double phiValue = parameter->getSynthesisRate(geneIndex, synthesisRateCategory, false);
-	double phiValue_proposed = parameter->getSynthesisRate(geneIndex, synthesisRateCategory, true);
+	double phiValue = parameter->getSynthesisRate(geneIndex, k, false);
+	double phiValue_proposed = parameter->getSynthesisRate(geneIndex, k, true);
 
 // #ifdef _OPENMP
 // //#ifndef __APPLE__
@@ -141,9 +141,7 @@ void PAModel::calculateLogLikelihoodRatioPerGene(Gene& gene, unsigned geneIndex,
 		logLikelihood_proposed += calculateLogLikelihoodPerCodonPerGene(currAlpha, currLambdaPrime, currRFPValue, currNumCodonsInMRNA, phiValue_proposed);
 	}
 
-	unsigned mixture = getMixtureAssignment(geneIndex);
-	mixture = getSynthesisRateCategory(mixture);
-	double stdDevSynthesisRate = parameter->getStdDevSynthesisRate(mixture, false);
+	double stdDevSynthesisRate = parameter->getStdDevSynthesisRate(synthesisRateCategory, false);
 	double mPhi = (-(stdDevSynthesisRate * stdDevSynthesisRate) * 0.5); // X * 0.5 = X / 2
 	double logPhiProbability = Parameter::densityLogNorm(phiValue, mPhi, stdDevSynthesisRate, true);
 	double logPhiProbability_proposed = Parameter::densityLogNorm(phiValue_proposed, mPhi, stdDevSynthesisRate, true);
@@ -203,7 +201,7 @@ void PAModel::calculateLogLikelihoodRatioPerGroupingPerCategory(std::string grou
 		unsigned lambdaPrimeCategory = parameter->getSelectionCategory(mixtureElement);
 		unsigned synthesisRateCategory = parameter->getSynthesisRateCategory(mixtureElement);
 		
-		double phiValue = parameter->getSynthesisRate(i, synthesisRateCategory, false);
+		double phiValue = parameter->getSynthesisRate(i, mixtureElement, false);
 		
 		unsigned currRFPValue = gene->geneData.getCodonSpecificSumRFPCount(index, RFPCountColumn);
 		unsigned currNumCodonsInMRNA = gene->geneData.getCodonCountForCodon(index);
@@ -283,7 +281,7 @@ void PAModel::calculateLogLikelihoodRatioForHyperParameters(Genome &genome, unsi
 	{
 		unsigned mixture = getMixtureAssignment(i);
 		mixture = getSynthesisRateCategory(mixture);
-		double phi = getSynthesisRate(i, mixture, false);
+		double phi = getSynthesisRate(i, getMixtureAssignment(i), false);
 		lpr += Parameter::densityLogNorm(phi, proposedMphi[mixture], proposedStdDevSynthesisRate[mixture], true) -
 				Parameter::densityLogNorm(phi, currentMphi[mixture], currentStdDevSynthesisRate[mixture], true);
 	}
@@ -305,7 +303,6 @@ void PAModel::calculateLogLikelihoodRatioForHyperParameters(Genome &genome, unsi
             for (unsigned j = 0u; j < genome.getGenomeSize(); j++)
             {
                 unsigned mixtureAssignment = getMixtureAssignment(j);
-                mixtureAssignment = getSynthesisRateCategory(mixtureAssignment);
                 double logPhi = std::log(getSynthesisRate(j, mixtureAssignment, false));
                 double obsPhi = genome.getGene(j).getObservedSynthesisRate(i);
                 if (obsPhi > -1.0)
