@@ -120,7 +120,7 @@ void ROCModel::calculateLogLikelihoodRatioPerGene(Gene& gene, unsigned geneIndex
 		std::string curAA = getGrouping(i);
 
 		// skip amino acids which do not occur in current gene. Avoid useless calculations and multiplying by 0
-		if (sequenceSummary->getAACountForAA(i) == 0) continue;
+		if (sequenceSummary->getAACountForAA(SequenceSummary::AAToAAIndex(curAA)) == 0) continue;
 
 		// get number of codons for AA (total number not parameter->count)
 		unsigned numCodons = sequenceSummary->GetNumCodonsForAA(curAA);
