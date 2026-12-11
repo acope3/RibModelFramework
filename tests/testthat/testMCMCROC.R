@@ -56,7 +56,10 @@ divergence.iteration <- 0
 # Comparisons therefore use 1% relative tolerance; real regressions would
 # shift values by thousands or produce NaN/Inf.
 # TODO: fix root cause by moving RNG calls out of OpenMP regions (issue #XXX).
-knownLogPosteriorValues <- c(with.phi = -945000, without.phi = -946000)
+# Updated 2026-12-10: no gene in this genome contains W, so Ser2 (Z) used to be
+# left out of every gene's phi likelihood. Including it lowers the log posterior
+# (by about 24,000 once the chain has converged).
+knownLogPosteriorValues <- c(with.phi = -980000, without.phi = -978500)
 seedValue <- 446141
 
 ## Note that length of sample object will be samples + 1
