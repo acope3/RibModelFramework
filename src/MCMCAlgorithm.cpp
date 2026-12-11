@@ -104,13 +104,20 @@ double MCMCAlgorithm::acceptRejectSynthesisRateLevelForAllGenes(Genome& genome, 
 	unsigned numMixtures = model.getNumMixtureElements();
 	//std::vector<std::vector<unsigned>> updatePhi(numGenes,std::vector<unsigned>(numSynthesisRateCategories,0));
 	std::vector <double> dirichletParameters(numMixtures, 0);
-	std::default_random_engine generator;
 	Gene *gene;
-	std::exponential_distribution<double> exp_distribution(1);
-	std::uniform_real_distribution<double> unif_distribution(0, 1);
+
+	// Draw before the parallel loop: R's RNG is not thread-safe, and this keeps the
+	// draws reproducible with set.seed() for any number of threads.
+	std::vector <double> acceptanceThreshold(numGenes);
+	std::vector <double> mixtureDraw(numGenes);
+	for (int i = 0; i < numGenes; i++)
+	{
+		acceptanceThreshold[i] = -Parameter::randExp(1);
+		mixtureDraw[i] = Parameter::randUnif(0, 1);
+	}
 #ifdef _OPENMP
 //#ifndef __APPLE__
-#pragma omp parallel for private(exp_distribution,unif_distribution,gene) reduction(+:loglikelihood,logPosterior)
+#pragma omp parallel for private(gene) reduction(+:loglikelihood,logPosterior)
 #endif
 	for (unsigned i = 0u; i < numGenes; i++)
 	{
@@ -156,7 +163,7 @@ double MCMCAlgorithm::acceptRejectSynthesisRateLevelForAllGenes(Genome& genome, 
 
 		double currGeneLogPost = 0.0;
 		double currGeneLogLike = 0.0;
-		double alpha = -exp_distribution(generator);
+		double alpha = acceptanceThreshold[i];
 		if (estimateMixtureAssignment)
 		{
 			for (unsigned k = 0u; k < numSynthesisRateCategories; k++)
@@ -337,9 +344,7 @@ double MCMCAlgorithm::acceptRejectSynthesisRateLevelForAllGenes(Genome& genome, 
 			cumulativeSum[j] = cumulativeSum[j-1u] + probabilities[j];
 		}
 		// draw random number from U(0,1)
-		double referenceValue;
-		//std::uniform_real_distribution<double> distribution(0, 1);
-		referenceValue = unif_distribution(generator);	
+		double referenceValue = mixtureDraw[i];
 		// check in which category the element falls
 		for (unsigned j = 0u; j < numMixtures; j++)
 		{

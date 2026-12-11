@@ -114,3 +114,39 @@ test_that("FONSE phi likelihood includes every amino acid present in the gene", 
   checkLogLik("FONSE", selectionCsv$Posterior * 1e-3,
               function(position) 4 + 4 * position)
 })
+
+# ----------------------------------------------------------------------
+# With no selection, codon counts say nothing about phi, so the posterior of
+# log(phi) is the prior: Normal(-sphi^2 / 2, sphi), here with sphi = 1.
+# ----------------------------------------------------------------------
+noSelection <- rep(0, nrow(selectionCsv))
+flatGenome  <- initializeGenomeObject(
+  writeGenes(setNames(rep(indexGenes[["complete"]], 50), paste0("gene", 1:50))))
+
+test_that("phi is sampled from its posterior for every gene", {
+  run    <- runPhiOnly(flatGenome, "ROC", noSelection, samples = 2000, thinning = 10)
+  logPhi <- log(run$phi[-(1:200), ])
+  expect_equal(mean(logPhi), -0.5, tolerance = 0.1)
+  expect_true(all(abs(colMeans(logPhi) + 0.5) < 0.3))
+  expect_true(all(abs(apply(logPhi, 2, sd) - 1) < 0.25))
+})
+
+test_that("phi trace is reproducible with set.seed and differs between seeds", {
+  first  <- runPhiOnly(flatGenome, "ROC", noSelection, samples = 20, seed = 10)
+  again  <- runPhiOnly(flatGenome, "ROC", noSelection, samples = 20, seed = 10)
+  second <- runPhiOnly(flatGenome, "ROC", noSelection, samples = 20, seed = 11)
+  expect_identical(first$phi, again$phi)
+  expect_false(identical(first$phi, second$phi))
+})
+
+# Two mixtures with identical parameters: the data cannot tell them apart, so
+# genes should keep moving between them. The run is short and the genome large
+# because the mixture weights have no prior, so one mixture eventually empties.
+test_that("genes move between indistinguishable mixtures", {
+  genome <- initializeGenomeObject(
+    writeGenes(setNames(rep(indexGenes[["complete"]], 400), paste0("gene", 1:400))))
+  run <- runPhiOnly(genome, "ROC", noSelection, samples = 25,
+                    num.mixtures = 2, est.mix = TRUE)
+  switches <- colSums(abs(diff(run$mix[-1, ])))
+  expect_gt(median(switches), 5)
+})
